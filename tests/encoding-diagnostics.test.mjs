@@ -77,8 +77,8 @@ test('unexpected errors are private in reports and available only to diagnostic 
 
 test('CLI --debug adds stack diagnostics to stderr without polluting JSON',async()=>fixture(async root=>{
   await writeFile(path.join(root,'route.ts'),`import {Injectable} from '@nestjs/common';@Injectable(${'('.repeat(512)}{}${')'.repeat(512)})class Database{}\n${source}`);
-  const quiet=spawnSync(process.execPath,['dist/cli.js',root],{encoding:'utf8'});
-  const debug=spawnSync(process.execPath,['dist/cli.js',root,'--debug'],{encoding:'utf8'});
+  const quiet=spawnSync(process.execPath,['dist/cli.js',root,'--fail-on-incomplete'],{encoding:'utf8'});
+  const debug=spawnSync(process.execPath,['dist/cli.js',root,'--debug','--fail-on-incomplete'],{encoding:'utf8'});
   assert.equal(quiet.status,3);
   assert.equal(debug.status,3);
   assert.doesNotMatch(quiet.stderr,/staticValues\.js:/);
@@ -88,8 +88,11 @@ test('CLI --debug adds stack diagnostics to stderr without polluting JSON',async
   assert.equal(JSON.parse(debug.stdout).findings.length,JSON.parse(quiet.stdout).findings.length);
 }));
 
-test('empty audit is incomplete by default',async()=>fixture(async root=>{
-  const result=spawnSync(process.execPath,['dist/cli.js',root],{encoding:'utf8'});
-  assert.equal(result.status,3);
-  assert.equal(JSON.parse(result.stdout).complete,false);
+test('empty audit is incomplete and only fails when strict incompleteness is requested',async()=>fixture(async root=>{
+  const lenient=spawnSync(process.execPath,['dist/cli.js',root],{encoding:'utf8'});
+  assert.equal(lenient.status,0);
+  assert.equal(JSON.parse(lenient.stdout).complete,false);
+  assert.match(lenient.stderr,/--fail-on-incomplete/);
+  const strict=spawnSync(process.execPath,['dist/cli.js',root,'--fail-on-incomplete'],{encoding:'utf8'});
+  assert.equal(strict.status,3);
 }));

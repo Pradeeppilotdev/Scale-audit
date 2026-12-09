@@ -371,7 +371,7 @@ function currentModuleExports(sf: ts.SourceFile): CurrentModuleExports {
 const GLOBAL_MODULE = "<native-global>";
 const GLOBAL_HOSTS = new Set(["globalThis", "global", "window", "self"]);
 const TRACKED_GLOBALS = new Set([...GLOBAL_HOSTS, "fetch", "axios", "process", "queueMicrotask", "setImmediate"]);
-function lexicalValue(node: ts.Identifier): boolean {
+export function lexicalValue(node: ts.Identifier): boolean {
   return !!symbolOf(node)?.declarations?.some(declaration => ts.isVariableDeclaration(declaration)
     || ts.isBindingElement(declaration) || ts.isParameter(declaration) || ts.isFunctionDeclaration(declaration)
     || ts.isFunctionExpression(declaration) || ts.isClassDeclaration(declaration) || ts.isClassExpression(declaration)
@@ -893,7 +893,7 @@ export function axiosDefaultsAt(imported: ImportedIdentity, at: ts.Node): AxiosD
 
 export interface BindingWrite { node: ts.Node; value?: ts.Expression; target?: ts.Expression; possibleHttp?: boolean }
 export interface WriteIndex { writes: Map<ts.Declaration, BindingWrite[]>; references: Set<ts.Declaration>; budget: AnalysisBudget; nativeWrites: NativeMemberWrite[] }
-type InitializerDeclaration = ts.VariableDeclaration | ts.PropertyAssignment | ts.PropertyDeclaration;
+type InitializerDeclaration = ts.VariableDeclaration | ts.PropertyAssignment | ts.PropertyDeclaration | ts.ShorthandPropertyAssignment;
 const bindingWrites = new WeakMap<ts.SourceFile, WriteIndex>();
 const bindingWriteFailures = new WeakMap<ts.SourceFile, unknown>();
 const straightLineWrites = new WeakMap<InitializerDeclaration, { list: ts.Node | undefined; entries?: BindingWrite[] }>();
@@ -912,7 +912,7 @@ export function bindingWriteIndex(sf: ts.SourceFile): WriteIndex {
   const add = (target: ts.Node, node: ts.Node, value?: ts.Expression): void => {
     result.budget.take();
     if (ts.isIdentifier(target)) {
-      if (!lexicalValue(target) && TRACKED_GLOBALS.has(target.text)) {
+      if (!lexicalValue(target) && (TRACKED_GLOBALS.has(target.text) || target.text === "Object")) {
         result.nativeWrites.push({ global: target.text, node, value });
       }
       const declaration = symbolOf(target)?.valueDeclaration;
@@ -1001,7 +1001,7 @@ export function bindingWriteIndex(sf: ts.SourceFile): WriteIndex {
       result.budget.take(); const target = write.target;
       const key = ts.isElementAccessExpression(target) && (ts.isStringLiteralLike(target.argumentExpression) || ts.isNumericLiteral(target.argumentExpression)) ? target.argumentExpression : target;
       const declaration = symbolOf(key)?.valueDeclaration ?? definitionOf(target);
-      if (declaration && (ts.isPropertyAssignment(declaration) || ts.isPropertyDeclaration(declaration))) {
+      if (declaration && (ts.isPropertyAssignment(declaration) || ts.isPropertyDeclaration(declaration) || ts.isShorthandPropertyAssignment(declaration))) {
         const entries = result.writes.get(declaration) ?? [];
         entries.push(write); result.writes.set(declaration, entries);
       }
@@ -1039,12 +1039,13 @@ export function precedingInitializer(declaration: InitializerDeclaration, use: t
     if (entries[middle].node.end <= use.pos) low = middle + 1;
     else high = middle;
   }
-  return low ? entries[low - 1].value : declaration.initializer;
+  if (low) return entries[low - 1].value;
+  return ts.isShorthandPropertyAssignment(declaration) ? declaration.name : declaration.initializer;
 }
 
 /** Resolve only assignments that dominate the use in the same straight-line list.
  * Branch/nested writes invalidate initializer evidence instead of inventing flow. */
-export function currentInitializer(declaration: ts.VariableDeclaration, use: ts.Node): ts.Expression | undefined {
+export function currentInitializer(declaration: InitializerDeclaration, use: ts.Node): ts.Expression | undefined {
   const index = bindingWriteIndex(declaration.getSourceFile());
   index.budget.take();
   let reads = initializerReads.get(declaration);
@@ -1053,7 +1054,7 @@ export function currentInitializer(declaration: ts.VariableDeclaration, use: ts.
   if (cached !== undefined) return cached ?? undefined;
   const finish = (value?: ts.Expression) => { reads!.set(use, value ?? null); return value; };
   const writes = index.writes.get(declaration);
-  if (!writes?.length) return finish(declaration.initializer);
+  if (!writes?.length) return finish(ts.isShorthandPropertyAssignment(declaration) ? declaration.name : declaration.initializer);
   const checked = writeHistory(declaration, writes, index);
   if (!checked.entries || statementList(use) !== checked.list || declaration.getSourceFile() !== use.getSourceFile()
     || executionOwner(use) !== executionOwner(declaration)) return finish();

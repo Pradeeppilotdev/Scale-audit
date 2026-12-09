@@ -15,6 +15,11 @@ export interface SourceUnit {
   ctx: FileContext;
 }
 
+export interface WorkspaceOptions {
+  /** Aggregate source byte cap. Files past it are skipped and reported, not fatal. */
+  maxSourceBytes?: number;
+}
+
 /**
  * A parsed view of the repository, built once and shared by every detector.
  *
@@ -34,7 +39,9 @@ export class Workspace {
     this.schemaGroups = schemaGroups;
   }
 
-  static async load(root: string, sourceFile?: string, previous?: Workspace): Promise<Workspace> {
+  static async load(root: string, sourceFile?: string, previous?: Workspace, options: WorkspaceOptions = {}): Promise<Workspace> {
+    const maxSourceBytes = options.maxSourceBytes ?? MAX_SOURCE_BYTES;
+    if (!Number.isSafeInteger(maxSourceBytes) || maxSourceBytes <= 0) throw new Error("maxSourceBytes must be a positive integer");
     const reuse = previous?.root === root ? previous : undefined;
     const schemaGroups = reuse?.schemaGroups ?? await loadSchemaGroups(root);
     const previousText = new Map(reuse?.units.map(unit => [unit.rel, unit.content]));
@@ -54,14 +61,18 @@ export class Workspace {
     };
     const coverage: AuditCoverage = { discovered: rels.length, analyzed: 0, skipped: [] };
     const units: SourceUnit[] = [];
-    const budget = new RepoInputBudget("source", MAX_SOURCE_BYTES);
+    const budget = new RepoInputBudget("source", maxSourceBytes);
+    const capReason = `Exceeds aggregate source limit of ${maxSourceBytes} bytes (adjust with --max-source-bytes)`;
     for (const rel of rels) {
       const content = previousText.get(rel) ?? await readFileSafe(root, rel);
       if (content === null) {
         coverage.skipped.push({ file: rel, reason: "Unsafe, unreadable, changed, or larger than 1000000 bytes" });
         continue;
       }
-      budget.add(content);
+      if (!budget.tryAdd(content)) {
+        coverage.skipped.push({ file: rel, reason: capReason });
+        continue;
+      }
       const sf = parseSource(rel, content, await moduleFile(rel));
       if (!sf || (sf as ts.SourceFile & { parseDiagnostics: readonly ts.Diagnostic[] }).parseDiagnostics.length) {
         coverage.skipped.push({ file: rel, reason: "Source contains syntax errors or could not be parsed" });

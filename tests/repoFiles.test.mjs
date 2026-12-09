@@ -260,12 +260,22 @@ test("Prisma rejects aggregate schema inputs over the cap", async (t) => {
   await assert.rejects(loadSchemaGroups(root), /schema input exceeds aggregate limit/);
 });
 
-test("Workspace rejects aggregate source inputs over the cap", async (t) => {
+test("Workspace skips aggregate source inputs past the cap without aborting", async (t) => {
   const { root } = await fixture(t);
   const source = "//" + " ".repeat(900_000) + "\nexport {};\n";
   const count = Math.floor(MAX_SOURCE_BYTES / Buffer.byteLength(source)) + 1;
   for (let i = 0; i < count; i++) await writeFile(path.join(root, `source-${i}.ts`), source);
-  await assert.rejects(Workspace.load(root), /source input exceeds aggregate limit/);
+  const workspace = await Workspace.load(root);
+  assert.ok(workspace.coverage.analyzed > 0);
+  assert.ok(workspace.coverage.analyzed < count);
+  assert.equal(workspace.coverage.discovered, count);
+  assert.equal(workspace.coverage.skipped.length, count - workspace.coverage.analyzed);
+  assert.match(workspace.coverage.skipped[0].reason, /aggregate source limit/);
+
+  const capped = await Workspace.load(root, undefined, undefined, { maxSourceBytes: 1 });
+  assert.equal(capped.coverage.analyzed, 0);
+  assert.equal(capped.coverage.skipped.length, count);
+  await assert.rejects(Workspace.load(root, undefined, undefined, { maxSourceBytes: 0 }), /positive integer/);
 });
 
 const detectorManifest = {

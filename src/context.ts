@@ -111,6 +111,16 @@ function collectImports(sf: ts.SourceFile, ctx: FileContext): void {
 
   // `const x = require("m")` / `const { a } = require("m")`
   const visit = (node: ts.Node) => {
+    // A re-export or require("knex")(options) can supply builders in another
+    // file without introducing a local binding for the package itself.
+    if (ts.isStringLiteralLike(node) && node.text === "knex" && !ctx.imports.has("knex")) {
+      const parent = node.parent;
+      if ((ts.isImportDeclaration(parent) || ts.isExportDeclaration(parent)) && parent.moduleSpecifier === node
+        || ts.isCallExpression(parent) && parent.arguments[0] === node
+          && (parent.expression.kind === ts.SyntaxKind.ImportKeyword || isCommonJsRequire(parent.expression))) {
+        ctx.imports.set("knex", new Set());
+      }
+    }
     if (ts.isVariableDeclaration(node) && node.initializer && ts.isCallExpression(node.initializer)) {
       const call = node.initializer;
       if (isCommonJsRequire(call.expression) && call.arguments[0] && ts.isStringLiteral(call.arguments[0])) {

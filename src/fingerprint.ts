@@ -47,10 +47,13 @@ async function readWorkspacePackages(root: string, budget: RepoInputBudget): Pro
     "node_modules", "dist", "build", "coverage", "test", "tests", "__tests__", "fixtures",
     "__fixtures__", "examples", "example", "docs",
   ]);
+  // Top-level integration/e2e trees are harnesses, not workspace packages.
+  const ignoredRoot = new Set(["integration", "e2e"]);
   const pkgs: Record<string, unknown>[] = [];
   let count = 0;
   for await (const { rel, directory } of walkRepo(root, {
-    ignore: (rel, directory) => (directory && ignored.has(rel.split("/").at(-1)!)) || /\.(test|spec)\./.test(rel),
+    ignore: (rel, directory) => (directory && (ignored.has(rel.split("/").at(-1)!)
+      || (!rel.includes("/") && ignoredRoot.has(rel)))) || /\.(test|spec)\./.test(rel),
   })) {
     if (directory || rel === "package.json" || !rel.endsWith("/package.json")) continue;
     if (++count > 2_000) throw new Error("Repository workspace manifest count exceeds limit of 2000");

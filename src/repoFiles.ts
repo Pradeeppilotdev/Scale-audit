@@ -143,9 +143,16 @@ export class RepoInputBudget {
 
   constructor(private readonly label: string, private readonly maxBytes: number) {}
 
+  /** Add only when the aggregate limit still holds; callers decide how to degrade. */
+  tryAdd(content: string): boolean {
+    const bytes = Buffer.byteLength(content, "utf8");
+    if (this.used + bytes > this.maxBytes) return false;
+    this.used += bytes;
+    return true;
+  }
+
   add(content: string): void {
-    this.used += Buffer.byteLength(content, "utf8");
-    if (this.used > this.maxBytes) throw new Error(`Repository ${this.label} input exceeds aggregate limit of ${this.maxBytes} bytes`);
+    if (!this.tryAdd(content)) throw new Error(`Repository ${this.label} input exceeds aggregate limit of ${this.maxBytes} bytes`);
   }
 }
 

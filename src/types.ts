@@ -121,4 +121,6 @@ export interface Report {
   notes: string[];
   summary?: ReportSummary;
   codemod?: CodemodSummary;
+  /** Present when a baseline report was supplied, even if it suppressed nothing. */
+  baseline?: { suppressed: number };
 }

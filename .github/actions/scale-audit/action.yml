@@ -1,5 +1,5 @@
 name: Scale Audit
-description: Static scale-readiness audit for Node/TS repos; comments findings on pull requests.
+description: Static scale-readiness audit for Node/TS repos; comments findings on pull requests and uploads SARIF.
 inputs:
   repo:
     description: Repo URL or local path to audit (defaults to the checked-out workspace).
@@ -9,10 +9,22 @@ inputs:
     description: Optional severity threshold to fail the action (critical|high|medium|low).
     required: false
     default: ""
+  fail-on-incomplete:
+    description: Fail when source files were skipped or a detector failed. The report is still posted; default false.
+    required: false
+    default: "false"
+  max-source-bytes:
+    description: Aggregate source byte cap. Files past the cap are skipped and reported (default 20000000).
+    required: false
+    default: ""
+  baseline:
+    description: Path to a previous scale-audit JSON report; matching findings are suppressed.
+    required: false
+    default: ""
   version:
     description: Version of @pradeeppilot/scale-audit to run.
     required: false
-    default: "0.4.1"
+    default: "0.4.2"
   github-token:
     description: Token used to post the PR comment.
     required: false
@@ -26,25 +38,53 @@ runs:
         node-version: "^24.22.1"
         check-latest: true
     - name: Run scale-audit
+      id: audit
       shell: bash
       env:
         INPUT_REPO: ${{ inputs.repo }}
         FAIL_ON: ${{ inputs.fail-on }}
+        FAIL_ON_INCOMPLETE: ${{ inputs.fail-on-incomplete }}
+        MAX_SOURCE_BYTES: ${{ inputs.max-source-bytes }}
+        BASELINE: ${{ inputs.baseline }}
         AUDIT_VERSION: ${{ inputs.version }}
         REPORT_FILE: ${{ runner.temp }}/scale-audit-${{ github.run_id }}-${{ github.run_attempt }}.md
+        SARIF_FILE: ${{ runner.temp }}/scale-audit-${{ github.run_id }}-${{ github.run_attempt }}.sarif
       run: |
         REPO="$INPUT_REPO"
         if [ -z "$REPO" ]; then
           REPO="$GITHUB_WORKSPACE"
         fi
-        rm -f -- "$REPORT_FILE"
-        ARGS=("$REPO" --format md --out "$REPORT_FILE")
+        rm -f -- "$REPORT_FILE" "$SARIF_FILE"
+        ARGS=("$REPO" --format md --out "$REPORT_FILE" --sarif-out "$SARIF_FILE")
         if [ -n "$FAIL_ON" ]; then
           ARGS+=(--fail-on "$FAIL_ON")
         fi
+        if [ "$FAIL_ON_INCOMPLETE" = "true" ]; then
+          ARGS+=(--fail-on-incomplete)
+        fi
+        if [ -n "$MAX_SOURCE_BYTES" ]; then
+          ARGS+=(--max-source-bytes "$MAX_SOURCE_BYTES")
+        fi
+        if [ -n "$BASELINE" ]; then
+          ARGS+=(--baseline "$BASELINE")
+        fi
+        set +e
         npx --yes "@pradeeppilot/scale-audit@$AUDIT_VERSION" "${ARGS[@]}"
+        STATUS=$?
+        set -e
+        if [ -s "$SARIF_FILE" ]; then
+          echo "sarif=true" >> "$GITHUB_OUTPUT"
+        fi
+        exit "$STATUS"
+    - name: Upload SARIF to code scanning
+      if: always() && steps.audit.outputs.sarif == 'true'
+      continue-on-error: true
+      uses: github/codeql-action/upload-sarif@74c1aea9df7c0f02e9b7bfe4a8935abf2e5e3aa6 # v3
+      with:
+        sarif_file: ${{ runner.temp }}/scale-audit-${{ github.run_id }}-${{ github.run_attempt }}.sarif
     - name: Comment on PR
       if: always() && github.event_name == 'pull_request'
+      continue-on-error: true
       uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
       env:
         REPORT_FILE: ${{ runner.temp }}/scale-audit-${{ github.run_id }}-${{ github.run_attempt }}.md

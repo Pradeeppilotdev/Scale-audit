@@ -3,6 +3,7 @@ import { interpretScore } from "./scoring.js";
 
 /** How many findings to list per category before collapsing into a count. */
 const MAX_PER_CATEGORY = 10;
+const MAX_SKIPPED = 25;
 
 export function renderMarkdown(report: Report): string {
   const lines: string[] = [];
@@ -33,7 +34,11 @@ export function renderMarkdown(report: Report): string {
     const c = report.coverage;
     lines.push("", `Source coverage: ${c.analyzed}/${c.discovered} analyzed; ${c.skipped.length} skipped.`);
     if (c.skipped.length || c.analyzed === 0) lines.push("", "> Incomplete source coverage. This score applies only to analyzed files.");
-    for (const skip of c.skipped) lines.push(`- Skipped ${JSON.stringify(skip.file)}: ${skip.reason}`);
+    for (const skip of c.skipped.slice(0, MAX_SKIPPED)) lines.push(`- Skipped ${JSON.stringify(skip.file)}: ${skip.reason}`);
+    if (c.skipped.length > MAX_SKIPPED) lines.push(`- …and ${c.skipped.length - MAX_SKIPPED} more skipped file(s) (use the JSON output for the full list).`);
+  }
+  if (report.baseline) {
+    lines.push("", `Baseline: ${report.baseline.suppressed} pre-existing finding(s) suppressed; only new findings are scored.`);
   }
   if (report.analysisScope) {
     lines.push("", "### Analysis scope", "", report.analysisScope.purpose);

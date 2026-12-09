@@ -170,7 +170,7 @@ test('failed detector retains other findings and warns in JSON, Markdown and HTM
   assert.match(renderMarkdown(report),/Incomplete audit/);
   assert.match(renderHtml(report),/Incomplete audit/);
   const out=path.join(root,'report.json');
-  const cli=spawnSync(process.execPath,['dist/cli.js',root,'--out',out,'--fail-on','info','--fix'],{encoding:'utf8'});
+  const cli=spawnSync(process.execPath,['dist/cli.js',root,'--out',out,'--fail-on','info','--fail-on-incomplete','--fix'],{encoding:'utf8'});
   assert.equal(cli.status,3,cli.stderr);
   const saved=JSON.parse(await readFile(out,'utf8'));
   assert.equal(saved.complete,false);
@@ -181,11 +181,15 @@ test('failed detector retains other findings and warns in JSON, Markdown and HTM
   finally { runner.close(); }
 }));
 
-test('skipped source coverage is structurally incomplete and CLI exits 3', async () => fixture(async root => {
+test('skipped source coverage is structurally incomplete; strict mode exits 3', async () => fixture(async root => {
   await writeFile(path.join(root,'invalid.ts'),'export const = ;');
-  const cli=spawnSync(process.execPath,['dist/cli.js',root],{encoding:'utf8'});
-  assert.equal(cli.status,3,cli.stderr);
-  assert.equal(JSON.parse(cli.stdout).complete,false);
+  const lenient=spawnSync(process.execPath,['dist/cli.js',root],{encoding:'utf8'});
+  assert.equal(lenient.status,0,lenient.stderr);
+  assert.equal(JSON.parse(lenient.stdout).complete,false);
+  assert.match(lenient.stderr,/incomplete audit/i);
+  const strict=spawnSync(process.execPath,['dist/cli.js',root,'--fail-on-incomplete'],{encoding:'utf8'});
+  assert.equal(strict.status,3,strict.stderr);
+  assert.equal(JSON.parse(strict.stdout).complete,false);
 }));
 
 

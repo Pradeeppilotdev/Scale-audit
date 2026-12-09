@@ -150,4 +150,8 @@ export interface AuditOptions {
   onDiagnostic?: (detector: string, error: unknown) => void;
   /** "diff" generates a patch, "apply" also writes it to disk. */
   codemod?: "diff" | "apply";
+  /** Aggregate source cap; files past it are skipped and the report is incomplete. */
+  maxSourceBytes?: number;
+  /** Findings already present in a previous report; matching entries are suppressed. */
+  baselineKeys?: ReadonlySet<string>;
 }

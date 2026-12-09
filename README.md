@@ -57,7 +57,7 @@ Lifecycle checks follow visible startup calls and runtime imports per service, i
 
 Startup checks retain argument bindings and allocation identity for each helper invocation. Immutable local receiver and callback aliases preserve those bindings; destructured helper parameters remain conservative. Static imports and re-exports are evaluated before the module body. Awaited helpers and literal local imports contribute completed setup evidence to later startup work; helper evidence stays tied to its invocation, and asynchronous continuations do not protect earlier listeners. Awaited call arguments complete before the call itself starts. Known literal guards retain their evaluated execution path, while unknown guards remain uncertain. Conditional logical and optional-chain paths retain their skipped execution paths, including computed callee keys. Native rejected/pending awaits, returned awaits and finally completion overrides are distinguished. Visible Nest metadata member/array mutations are scoped to executed service owners and helper invocations; metadata aliases, property reassignment and copied-array capture are tracked alongside helper-supplied root modules. Nest metadata capture includes class static initialization. Route literals preserve erased TypeScript wrappers and captured property values. Decorator expressions follow the configured evaluation order; arbitrary returned decorator bodies remain conservative. Server discovery recognizes imported Koa constructors and Node HTTP/HTTPS factories independently of the receiver variable name. Listener discovery reuses shared summary indexes, and protection call sets are composed lazily without copying them into every entry. Traversal remains budgeted.
 
-The real-repository regression corpus checks that required detectors complete and compares findings, scores and coverage on pinned source. It also records audit time. See the [corpus instructions](tests/corpus/README.md). Future system-design checks include bounded caches and retry amplification. Baseline comparisons, reasoned suppressions and SARIF export are planned CI improvements.
+The real-repository regression corpus checks that required detectors complete and compares findings, scores and coverage on pinned source. It also records audit time. See the [corpus instructions](tests/corpus/README.md). Future system-design checks include bounded caches and retry amplification. Baseline comparisons and SARIF export are available for CI; see [CI integration](#ci-integration).
 
 ## Usage
 
@@ -67,10 +67,14 @@ npx @pradeeppilot/scale-audit <repo-url-or-path-or-file> [options]
 
 Options:
 - `-o, --out <file>` — write report to a file
-- `--format <json|md>` — output format (default `json`)
+- `--format <json|md|sarif>` — output format (default `json`); `sarif` is SARIF 2.1.0 for code scanning
+- `--sarif-out <file>` — also write a SARIF report during the same audit
+- `--baseline <report.json>` — suppress findings already present in a previous JSON report
+- `--fail-on <severity>` — exit code 2 if any finding at/above severity exists (`critical|high|medium|low`), for CI
+- `--fail-on-incomplete` — exit code 3 when source files were skipped or a detector failed (default: report but exit 0)
+- `--max-source-bytes <n>` — aggregate source cap (default 20,000,000); files past it are skipped and reported
 - `--diff` — print a unified diff with automated fixes for the findings
 - `--fix` — apply only automatically safe fixes in place (local paths only); review-required suggestions remain unchanged
-- `--fail-on <severity>` — exit code 2 if any finding at/above severity exists (`critical|high|medium|low`), for CI
 
 ```bash
 npx @pradeeppilot/scale-audit ./my-app --format md --out report.md
@@ -79,6 +83,7 @@ npx @pradeeppilot/scale-audit ./my-app --diff > fixes.patch
 git apply --check fixes.patch && git apply fixes.patch
 npx @pradeeppilot/scale-audit ./my-app --fix
 npx @pradeeppilot/scale-audit ./my-app --fail-on high
+npx @pradeeppilot/scale-audit ./my-app --format sarif --out scale-audit.sarif
 ```
 
 Local inputs can be a folder or an individual `.ts`, `.tsx`, `.mts`, `.cts`, `.js`, `.jsx`, `.mjs`, or `.cjs` source file:
@@ -89,7 +94,11 @@ npx @pradeeppilot/scale-audit ./src/server.mts --format md
 
 Single-file audits report findings and coverage for the selected file. The nearest valid parent `package.json` selects the project root, stopping at a Git boundary, and supplies the scope for package and Prisma metadata. When `--diff` or `--fix` has a candidate timeout edit, it can inspect eligible sibling sources under the usual limits to verify the HTTP method and inherited deadline. Incomplete or ambiguous context leaves that edit for manual review. Generated edits stay within the selected file. Declaration files (`.d.ts`, `.d.mts`, `.d.cts`) are excluded.
 
-JSON reports include `coverage` with discovered and analyzed source counts and skipped paths/reasons. Markdown and HTML show the same accounting and warn when files were skipped or no source was analyzed. Counts cover eligible discovered source files after the normal directory, hidden-file, symlink, and test exclusions; excluded paths are not included. Scores apply only to analyzed source, and skipped files can still contain issues.
+JSON reports include `coverage` with discovered and analyzed source counts and skipped paths/reasons. Markdown and HTML show the same accounting and warn when files were skipped or no source was analyzed. Counts cover eligible discovered source files after the normal directory, hidden-file, symlink, and test exclusions (including top-level `integration/` and `e2e/` harness trees); excluded paths are not included. Scores apply only to analyzed source, and skipped files can still contain issues.
+
+Files past the aggregate source cap are now skipped with a reason instead of aborting the audit, so large repositories still get partial findings. Raise the cap with `--max-source-bytes` when the repository fits in memory; the report is marked incomplete either way.
+
+`--baseline` reads a previous scale-audit JSON report and suppresses findings that match by detector id, file and the finding's own source line (ignoring line and column drift, so moving code does not invalidate the baseline). Matching happens before scoring and before fix planning: suppressed findings do not lower the score, trigger `--fail-on`, or receive automated edits. Human reports show the suppressed count; JSON records it as `baseline.suppressed`. Identical source lines can match together, so review the suppressed count rather than assuming a one-to-one mapping.
 
 Timeout detection follows the Axios method called, including form submissions and visible method aliases. It checks the corresponding configuration argument, positive literal deadlines on the default client, and the creation options of each `axios.create()` instance. An explicit per-call option takes precedence. The audit reports low confidence when a changed client or configuration makes its deadline uncertain. Fetch needs a signal with a deadline. On Node HTTP, a timeout event requires a handler that aborts the request.
 
@@ -167,31 +176,48 @@ A linter that cries wolf gets uninstalled, so every finding is grounded in evide
 - Query-builder methods (`select`, `from`, `where`) are not reads on their own; only the completed chain is.
 - GraphQL/SDK clients (`client.query({ query })`) are not mistaken for raw SQL.
 - Locally shadowed `fetch`/`axios` bindings and Axios utility exports are excluded from HTTP findings and timeout fixes; supported ESM/CommonJS import aliases retain their identity. Native `globalThis.fetch` and `undici.fetch` are also recognized.
-- Raw SQL checks evaluate each statement separately, skip comments and string values when matching keywords, and distinguish scalar aggregates and non-returning writes from row reads. A direct column projection from a capped, nonrecursive common table expression (CTE) inherits its row bound. Joins and projections that can expand rows still need their own bound.
+- Raw SQL checks evaluate each statement separately. They follow row bounds through nonrecursive CTEs, including later stages with their own limit or scalar aggregate. The checks account for PostgreSQL `FROM ONLY`, locking clauses and `TABLE` reads, and for SQLite's ordering of compound queries. Joins and projections that can expand rows still need their own bound.
 - Missing-index checks follow logical groups, scalar operators and direct `null` comparisons on nullable scalar fields. N+1 checks follow reads in resolved collection callbacks and reads collected in a loop for a later `Promise.all` or `Promise.allSettled`. Call-site findings carry a one-based column so independent calls on one line retain their severity and score.
-- For mixed quoted and unquoted CTE names, the audit uses PostgreSQL name rules for `pg` pools and clients, and SQLite name rules for `@libsql/client`. It also recognizes a literal PostgreSQL or SQLite client setting in Knex. If the driver is unknown and the possible name resolutions disagree about the cap, the audit emits a medium-severity, low-confidence finding for review.
-- A projection of multiple ungrouped scalar aggregates has bounded result cardinality. Grouped and windowed results can grow with the data.
+- For mixed quoted and unquoted CTE names, the audit follows `pg` pools and checked-out clients, libSQL clients and their driver entry points, and explicit PostgreSQL or SQLite settings in Knex. When the result depends on an unknown dialect, a replaced driver method or a runtime limit, the audit reports a low-confidence finding for review.
+- Prepared limits use the driver's positional or named bindings when their values are known. A PostgreSQL null limit and a negative SQLite limit allow the result to grow. An unverified binding or a replaced execution method produces a finding for manual review.
+- Drizzle fragments are checked at the database call, including `.run()` on libSQL. Knex queries are checked when awaited, returned, or otherwise consumed, including inside transaction callbacks. Building a fragment or calling `.toSQL()` alone stays quiet. Knex `.first()` and `.limit(0)` set a cap, and a later `.clear('limit')` removes it.
+- Ungrouped scalar aggregates can return one row even with multiple aggregate columns. Grouping, window functions and PostgreSQL set-returning functions in `ORDER BY` can produce more rows as the data grows.
 - Bare rejected promises and ineffective `.catch()` handlers are reported.
 - Findings carry `confidence`; ambiguous cases (query or config passed as a variable) are reported as `low` instead of asserted.
 - A request path is matched on whole path segments, so `capitalize.ts` is not treated as an API route.
 
 ## CI integration
 
+The bundled composite action runs one audit, posts the Markdown report on the pull request, uploads SARIF to code scanning, and applies the `fail-on` threshold. Pin a release tag rather than `@main`:
+
 ```yaml
 permissions:
   contents: read
   pull-requests: write
+  security-events: write
 jobs:
   audit:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: Pradeeppilotdev/Scale-audit/.github/actions/scale-audit@main
+      - uses: Pradeeppilotdev/Scale-audit/.github/actions/scale-audit@v0.4.2
         with:
           fail-on: high
+          # Optional:
+          # fail-on-incomplete: "true"
+          # max-source-bytes: "40000000"
+          # baseline: .scale-audit/baseline.json
 ```
 
-The action comments the findings on the pull request and fails the build when a finding at or above the threshold exists.
+Inputs: `repo`, `fail-on`, `fail-on-incomplete`, `max-source-bytes`, `baseline`, `version`, and `github-token`. The action needs `security-events: write` to upload SARIF; without it, the upload step is allowed to fail without failing the job.
+
+Findings at or above `fail-on` fail the job with exit code 2. By default, an incomplete audit — a skipped file or a failed detector — is reported, still uploads its partial report/SARIF, and does **not** fail the job. Set `fail-on-incomplete: "true"` to make incompleteness exit 3 (it takes precedence over 2). To start with a clean slate, save a JSON report as the baseline and pass it as an input; acknowledged findings are suppressed before scoring and gating.
+
+For other CI systems, use the CLI directly:
+
+```bash
+npx @pradeeppilot/scale-audit . --format sarif --out report.sarif --fail-on high
+```
 
 ## Local web UI (deferred preview)
 
@@ -212,7 +238,7 @@ npm run serve          # http://127.0.0.1:8787
 
 - Never executes target code; static readers only.
 - CLI clones are deleted after analysis; web audit temporary directories are also cleaned up on failure, timeout and shutdown.
-- Repository readers reject path traversal, symlinked files/ancestors, non-regular files and files over 1 MB. Aggregate input limits are 20 MB of source, 10 MB of Prisma schemas and 5 MB of manifests; traversal and file-count limits fail the audit explicitly.
+- Repository readers reject path traversal, symlinked files/ancestors, non-regular files and files over 1 MB. Aggregate input limits are 10 MB of Prisma schemas and 5 MB of manifests; source input defaults to a 20 MB aggregate cap that can be raised with `--max-source-bytes`. Files past the source cap are skipped and reported; traversal, file-count and manifest/schema limits fail the audit explicitly.
 - Individual unsafe or oversized files are skipped, so a clean report is not proof that every repository file was analyzed.
 - Test/examples/docs folders are skipped for detector noise.
 - `--fix` is opt-in and only ever touches a local path you passed in.
@@ -231,9 +257,9 @@ Requires Node.js `^22.23.4 || ^24.22.1 || >=26.12.1` (Oct 2026 security patches)
 
 JSON reports include `complete` and per-detector `detectors` statuses. Detector failures retain findings from successful checks and mark the report incomplete. Markdown and HTML display an incomplete-audit warning; scores then describe successful checks only. Incomplete audits never apply `--fix` edits.
 
-CLI exit codes: **0** complete, **1** fatal/input error, **2** `--fail-on` threshold reached, **3** incomplete audit (takes precedence over 2). Reports are written before exit 3, including the GitHub Action PR report. HTTP audits retain incomplete reports with the same structured status and visible warning.
+CLI exit codes: **0** complete (or incomplete without strict mode), **1** fatal/input error, **2** `--fail-on` threshold reached, **3** incomplete audit with `--fail-on-incomplete` (strict mode takes precedence over 2). Reports are written before a non-zero exit, including the GitHub Action PR report and SARIF. By default an incomplete audit is reported but exits 0, so a skipped file or detector failure does not break CI unless you opt in. HTTP audits retain incomplete reports with the same structured status and visible warning.
 
-Whole-project analysis budgets scale with file count and AST size, up to a fixed ceiling. Local static-evaluation and depth limits, filesystem safety checks, aggregate input caps, and worker memory/time/report caps remain unchanged. Failures before a workspace can be loaded, including aggregate input-limit violations, remain fatal errors; no usable detector results exist at that stage.
+Whole-project analysis budgets scale with file count and AST size, up to a fixed ceiling. Local static-evaluation and depth limits, filesystem safety checks, aggregate input caps, and worker memory/time/report caps remain unchanged. Sources past the aggregate cap are skipped with a reason and make the report incomplete; manifest/schema cap violations and failures before a workspace can be loaded remain fatal because no usable detector results exist at that stage.
 
 Startup promise completion follows immutable aliases and statically selected logical/comma values at their return or await site. Completion cannot protect earlier listeners or discarded promises. Invariant collection aliases reuse cached resolution while retaining their original depth checks; failed mutation/escape scans never publish partial facts. A failed startup analysis context retains its failure on retry, including after exhaustion during lazy result iteration.
 
@@ -246,6 +272,14 @@ Cross-file binding-depth exhaustion marks affected detectors incomplete; genuine
 DI analysis preserves conditional registration alternatives, ignores statically dead branches, and follows inherited Nest injection metadata. Scope aliases use visible assignment and capture timing; ambiguous writes and mutable conditions cannot prove singleton reuse. TSyringe constructor-type inference requires an analyzed config with `emitDecoratorMetadata: true`; missing or disabled metadata is uncertain, while explicit injection tokens are still followed.
 
 Precision checks distinguish imported Node HTTP APIs from shadowed local names, require native timer-signal identity for timeout proof, and avoid concurrency warnings for proven synchronous projections. Destructured results count as dependencies between awaited calls. SQL percentage caps and branch-local caps cannot establish a bound for an entire result set. These checks remain static heuristics, not execution or full framework/SQL semantic analysis.
+
+### In 0.4.2
+
+- Incomplete audits no longer break CI by default. Skipped files and detector failures are reported, but exit 0 unless `--fail-on-incomplete` is set; a `--fail-on` threshold still exits 2. The GitHub Action exposes the same choice and still posts its report.
+- The aggregate source cap is configurable with `--max-source-bytes`. Files past the cap are skipped with a reason and the audit continues, instead of aborting before any findings exist.
+- JSON baselines suppress acknowledged findings before scoring and gating, while keeping a visible suppressed count. Source-line matching ignores line drift.
+- SARIF 2.1.0 export is available with `--format sarif` or `--sarif-out`, and the Action uploads it to GitHub code scanning.
+- The Action uses a versioned release tag and documents its inputs, permissions and exit behavior.
 
 ### In 0.4.1
 
@@ -271,4 +305,4 @@ Async property initializers follow declaration identity and visible local instan
 
 Concurrency checks inspect executed callback work, including calls whose results are discarded. Visible JSON serialization hooks, coercion hooks and `Object.values`/`Object.entries` getters are checked for work started outside a limiter. The JSON check follows serializer and replacer return values and honors a known list of property names through nested objects. Calling a generator evaluates its parameter defaults and defers its body until iteration. Known synchronous built-ins and inspectable synchronous helpers can stay quiet. Unknown external calls and overridable untyped methods such as `x.toString()` remain conservative candidates. Generic built-in operations on unknown runtime data remain heuristics and cannot reveal invisible getters or hooks. Primitive receiver annotations provide static type evidence.
 
-Exceeding the 20 MB aggregate source cap stops the audit before workspace analysis. A skipped source file makes the report incomplete and returns CLI exit 3 by default, including in the GitHub Action.
+Files past the aggregate source cap are skipped with a reason; the report is marked incomplete but still includes findings from analyzed files. Incomplete audits exit 0 by default and exit 3 only when `--fail-on-incomplete` is set, including in the GitHub Action.

@@ -21,6 +21,7 @@ import { planCodemod, renderDiff, applyPlan, hasHttpEditCandidate } from "./code
 import { scoreFindings, interpretScore, type AuditOptions } from "./scoring.js";
 import { assertSupportedNode } from "./runtime.js";
 import { mergeFindings, SEVERITY_RANK } from "./findings.js";
+import { findingKey } from "./baseline.js";
 
 // Read our installed package metadata, never the audited project's code.
 const analyzerPackage = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8")) as { name: string; version: string };
@@ -50,7 +51,7 @@ export async function runAudit(input: string, options: AuditOptions = {}): Promi
   const { root, commit, cleanup, sourceFile } = await resolveRepo(input);
   try {
     const fingerprint = await fingerprintRepo(root, sourceFile);
-    const ws = await Workspace.load(root, sourceFile);
+    const ws = await Workspace.load(root, sourceFile, undefined, { maxSourceBytes: options.maxSourceBytes });
 
     const findingGroups: Finding[][] = [];
     // Invoke inside promises so synchronous throws are isolated too.
@@ -69,9 +70,17 @@ export async function runAudit(input: string, options: AuditOptions = {}): Promi
 
     // Dependency-presence advisories are not vulnerability findings.
     findingGroups.push(dependencySignals(fingerprint));
-    const findings = mergeFindings(findingGroups);
+    const merged = mergeFindings(findingGroups);
+    merged.sort((a, b) => SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity]);
 
-    findings.sort((a, b) => SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity]);
+    // A baseline suppresses findings already acknowledged in an earlier report.
+    // Filtering happens before scoring so the gate unblocks, but the report
+    // still states how many were filtered so this is never silent.
+    const suppressed: Finding[] = [];
+    const findings = merged.filter(finding => {
+      if (options.baselineKeys?.has(findingKey(finding))) { suppressed.push(finding); return false; }
+      return true;
+    });
 
     const { score, categories } = scoreFindings(findings);
 
@@ -88,6 +97,11 @@ export async function runAudit(input: string, options: AuditOptions = {}): Promi
     }
     if (ws.coverage.skipped.length || ws.coverage.analyzed === 0) {
       notes.push(`Incomplete source coverage: analyzed ${ws.coverage.analyzed} of ${ws.coverage.discovered} discovered source files; ${ws.coverage.skipped.length} skipped. The score reflects analyzed files only.`);
+    }
+    if (options.baselineKeys) {
+      notes.push(suppressed.length
+        ? `Baseline suppressed ${suppressed.length} pre-existing finding(s); only new findings are scored and reported.`
+        : "Baseline supplied; no current findings matched it.");
     }
     if (sourceFile) notes.push("Single-file audit: findings and lifecycle checks are limited to this file; sibling source files were not analyzed.");
     if (!fingerprint.hasTests) notes.push("No tests detected; confidence in findings is lower.");
@@ -118,6 +132,7 @@ export async function runAudit(input: string, options: AuditOptions = {}): Promi
       firstBottleneck,
       notes,
       summary: buildSummary(findings, categories),
+      ...(options.baselineKeys ? { baseline: { suppressed: suppressed.length } } : {}),
     };
 
     if (options.codemod) {
@@ -127,7 +142,7 @@ export async function runAudit(input: string, options: AuditOptions = {}): Promi
         // client. Read bounded context only for planning, and edit only the
         // selected findings. Detector scope and reported coverage stay local.
         try {
-          context = await Workspace.load(root, undefined, ws);
+          context = await Workspace.load(root, undefined, ws, { maxSourceBytes: options.maxSourceBytes });
           httpContextComplete = !context.coverage.skipped.length && context.units.some(unit => unit.rel === sourceFile);
         } catch { httpContextComplete = false; }
       }

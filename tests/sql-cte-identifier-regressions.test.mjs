@@ -138,16 +138,16 @@ for (const [label, driver] of [
   await checkQueries(t, driver, [[`WITH "Page" AS ${capped} SELECT * FROM page`, "review"]]);
 });
 
-for (const [label, driver, writes, expected] of [
-  ["replacement of client.execute", sqlite, "client.execute = query => remote.query(query);", "review"],
-  ["replacement of client.execute through an alias", sqlite, "const alias = client; alias.execute = query => remote.query(query);", "review"],
-  ["replacement of a named pg pool's query method", postgres, "pool.query = query => remote.query(query);", "review"],
-  ["an unrelated property on the same client", sqlite, "client.trace = log;", "quiet"],
-  ["the same method on a different client", sqlite, "const other = createClient({url:'file:other.db'}); other.execute = fn;", "quiet"],
-]) test(label + " preserves the appropriate level of SQL dialect evidence", async t => {
+for (const [label, driver, writes, bounded, unbounded] of [
+  ["replacement of client.execute", sqlite, "client.execute = query => remote.query(query);", "runtime", "runtime"],
+  ["replacement of client.execute through an alias", sqlite, "const alias = client; alias.execute = query => remote.query(query);", "runtime", "runtime"],
+  ["replacement of a named pg pool's query method", postgres, "pool.query = query => remote.query(query);", "runtime", "runtime"],
+  ["an unrelated property on the same client", sqlite, "client.trace = log;", "quiet", "high"],
+  ["the same method on a different client", sqlite, "const other = createClient({url:'file:other.db'}); other.execute = fn;", "quiet", "high"],
+]) test(label + " preserves the appropriate evidence for the SQL that executes", async t => {
   await checkQueries(t, { ...driver, setup: driver.setup + " " + writes }, [
-    [`WITH "Page" AS ${capped} SELECT * FROM page`, expected],
-    [`WITH "Page" AS ${uncapped} SELECT * FROM page`, "high"],
+    [`WITH "Page" AS ${capped} SELECT * FROM page`, bounded],
+    [`WITH "Page" AS ${uncapped} SELECT * FROM page`, unbounded],
   ]);
 });
 

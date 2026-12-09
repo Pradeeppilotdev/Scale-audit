@@ -22,6 +22,13 @@ export function renderHtml(report: Report): string {
     .map((c) => `<tr><td>${esc(c.category)}</td><td>${c.score}/100</td><td>${c.findings}</td></tr>`)
     .join("");
 
+  const skippedShown = (report.coverage?.skipped ?? []).slice(0, 25)
+    .map((s) => `<li>Skipped ${esc(s.file)}: ${esc(s.reason)}</li>`).join("");
+  const skippedMore = (report.coverage?.skipped.length ?? 0) > 25
+    ? `<li>…and ${report.coverage!.skipped.length - 25} more skipped file(s) (use the JSON report for the full list).</li>` : "";
+  const baseline = report.baseline
+    ? `<p>Baseline: ${report.baseline.suppressed} pre-existing finding(s) suppressed; only new findings are scored.</p>` : "";
+
   const codemod = (report.codemod?.edits ?? [])
     .map((e) => `<li>${esc(e.file)}:${e.line} — ${esc(e.description)}${e.safe ? "" : " <b>Review required; never auto-applied.</b>"}</li>`)
     .join("");
@@ -70,7 +77,8 @@ export function renderHtml(report: Report): string {
   <p>${esc(interpretation.meaning)}</p>
   <p><b>Findings by severity: ${esc(String(severity.critical))} critical · ${esc(String(severity.high))} high · ${esc(String(severity.medium))} medium · ${esc(String(severity.low))} low · ${esc(String(severity.info))} informational.</b></p>
   <div class="verdict${interpretation.highPriorityFindings > 0 ? " priority-review" : ""}">${interpretation.highPriorityFindings > 0 ? "<b>High-priority review</b><br/>" : ""}${esc(interpretation.reviewMessage)}</div>
-  ${report.coverage ? `<p>Source coverage: ${report.coverage.analyzed}/${report.coverage.discovered} analyzed; ${report.coverage.skipped.length} skipped.</p>${report.coverage.skipped.length || report.coverage.analyzed === 0 ? "<p><b>Incomplete source coverage. This score applies only to analyzed files.</b></p>" : ""}<ul>${report.coverage.skipped.map((s) => `<li>Skipped ${esc(s.file)}: ${esc(s.reason)}</li>`).join("")}</ul>` : ""}
+  ${report.coverage ? `<p>Source coverage: ${report.coverage.analyzed}/${report.coverage.discovered} analyzed; ${report.coverage.skipped.length} skipped.</p>${report.coverage.skipped.length || report.coverage.analyzed === 0 ? "<p><b>Incomplete source coverage. This score applies only to analyzed files.</b></p>" : ""}<ul>${skippedShown}${skippedMore}</ul>` : ""}
+  ${baseline}
   <div class="muted">Scanned ${esc(report.scannedAt)} · ${report.fingerprint.sourceFileCount} source files · ${esc(report.fingerprint.framework ?? "unknown framework")}${report.fingerprint.projectType !== "unknown" ? ` · ${esc(report.fingerprint.projectType)}` : ""}</div>
   ${
     report.firstBottleneck

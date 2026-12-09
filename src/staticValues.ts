@@ -4,30 +4,65 @@ import { AnalysisBudget, AnalysisLimitError } from "./analysisBudget.js";
 
 export type StaticToken = string | ts.Node;
 
+interface StaticSummary<T> { value: T; depth: number }
+
+/** Summaries belong to the AST capture site, so later reads of a mutable alias stay distinct. */
+export class StaticValueCache {
+  readonly expressions = new WeakMap<ts.Node, StaticSummary<ts.Node>>();
+  readonly objects = new WeakMap<ts.ObjectLiteralExpression, StaticSummary<Map<string, ts.Node>>>();
+  constructor(readonly bindingElements: "resolve" | "preserve" = "resolve") {}
+}
+
 /** Bounded AST normalization. Never runs a target function, getter or module. */
-export function staticExpression(node: ts.Node | undefined, seen = new Set<ts.Node>(), budget = new AnalysisBudget("Static expression")): ts.Node | undefined {
+export function staticExpression(node: ts.Node | undefined, seen = new Set<ts.Node>(), budget = new AnalysisBudget("Static expression"), cache?: StaticValueCache): ts.Node | undefined {
   const visited = new Set(seen);
-  let current = node;
+  // Callers can supply their own excluded ancestors. Only reuse summaries for
+  // a traversal whose complete path we know.
+  const summaries = seen.size ? undefined : cache?.expressions;
+  let current = node, cycleStart: ts.Node | undefined;
+  let suffixDepth = 0;
   while (current) {
     budget.take();
-    if (visited.has(current)) return unknownStaticValue();
+    if (visited.has(current)) {
+      cycleStart = current;
+      current = unknownStaticValue();
+      break;
+    }
     if (visited.size >= 256) throw new AnalysisLimitError("Static expression recursion limit exceeded");
+    const known = summaries?.get(current);
+    if (known) {
+      if (visited.size + known.depth > 256) throw new AnalysisLimitError("Static expression recursion limit exceeded");
+      suffixDepth = known.depth;
+      current = known.value;
+      break;
+    }
     visited.add(current);
     if (ts.isParenthesizedExpression(current) || ts.isAsExpression(current) || ts.isSatisfiesExpression(current) || ts.isNonNullExpression(current) || ts.isAwaitExpression(current) || ts.isTypeAssertionExpression(current)) { current = current.expression; continue; }
     if (ts.isIdentifier(current) || ts.isPropertyAccessExpression(current)) {
       // Preserve a local alias's own capture time instead of letting the
       // general binding resolver skip directly to its original initializer.
       const direct = symbolOf(current)?.valueDeclaration;
-      const declaration = direct && ts.isVariableDeclaration(direct) ? direct : definitionOf(current);
+      const declaration = direct && (ts.isVariableDeclaration(direct) || cache?.bindingElements === "preserve" && ts.isBindingElement(direct))
+        ? direct : definitionOf(current);
       if (declaration && ts.isVariableDeclaration(declaration)) {
         current = currentInitializer(declaration, current) ?? unknownStaticValue();
         continue;
       }
-      if (declaration && (ts.isIdentifier(current) || ts.isClassDeclaration(declaration) || ts.isFunctionDeclaration(declaration))) return declaration;
+      if (declaration && (ts.isIdentifier(current) || ts.isClassDeclaration(declaration) || ts.isFunctionDeclaration(declaration))) current = declaration;
     }
-    return current;
+    break;
   }
-  return undefined;
+  if (summaries && current) {
+    budget.take(visited.size);
+    let depth = visited.size + suffixDepth, inCycle = false;
+    for (const entry of visited) {
+      // Starting at any point inside a cycle visits the whole cycle once.
+      if (entry === cycleStart) inCycle = true;
+      summaries.set(entry, { value: current, depth });
+      if (!inCycle) depth--;
+    }
+  }
+  return current;
 }
 
 /** Literal aliases compare by value; class and Symbol tokens retain declaration identity. */
@@ -43,36 +78,58 @@ export function staticProperty(object: ts.Node | undefined, name: string, budget
 }
 
 /** Effective properties in JavaScript spread/override order, including method factories. */
-export function staticProperties(object: ts.Node | undefined, budget = new AnalysisBudget("Static metadata"), seen = new Set<ts.Node>()): Map<string, ts.Node> {
-  budget.take();
-  const resolved = staticExpression(object, new Set(), budget);
-  const result = new Map<string, ts.Node>();
-  if (!resolved || !ts.isObjectLiteralExpression(resolved)) return result;
-  if (seen.has(resolved) || seen.size > 64) throw new AnalysisLimitError("Static metadata recursion limit exceeded");
-  const next = new Set(seen).add(resolved);
-  const invalidate = () => { budget.take(result.size); result.clear(); result.set("*", unknownStaticValue()); };
-  for (const property of resolved.properties) {
+export function staticProperties(object: ts.Node | undefined, budget = new AnalysisBudget("Static metadata"), seen = new Set<ts.Node>(), cache?: StaticValueCache): Map<string, ts.Node> {
+  // Uncached metadata callers account for every spread expansion in their own
+  // evaluation budget. SQL opts into reusing completed summaries explicitly.
+  const summaries = seen.size ? undefined : cache?.objects;
+  const path = new Set(seen);
+  const resolve = (expression: ts.Node | undefined) => staticExpression(expression, new Set(), budget, cache);
+  const collect = (source: ts.Node | undefined): StaticSummary<Map<string, ts.Node>> => {
     budget.take();
-    if (ts.isSpreadAssignment(property)) {
-      const spread = staticExpression(property.expression, new Set(), budget);
-      if (!spread || !ts.isObjectLiteralExpression(spread)) invalidate();
-      else for (const [key, value] of staticProperties(spread, budget, next)) {
-        budget.take();
-        if (key === "*") invalidate(); else { result.delete(key); result.set(key, value); }
+    const literal = resolve(source);
+    if (!literal || !ts.isObjectLiteralExpression(literal)) return { value: new Map(), depth: 0 };
+    if (path.has(literal) || path.size > 64) throw new AnalysisLimitError("Static metadata recursion limit exceeded");
+    const known = summaries?.get(literal);
+    if (known) {
+      if (path.size + known.depth > 64) throw new AnalysisLimitError("Static metadata recursion limit exceeded");
+      return known;
+    }
+    path.add(literal);
+    let depth = 0;
+    const result = new Map<string, ts.Node>();
+    const invalidate = () => { budget.take(result.size); result.clear(); result.set("*", unknownStaticValue()); };
+    for (const property of literal.properties) {
+      budget.take();
+      if (ts.isSpreadAssignment(property)) {
+        const spread = resolve(property.expression);
+        if (!spread || !ts.isObjectLiteralExpression(spread)) { invalidate(); continue; }
+        const nested = collect(spread);
+        depth = Math.max(depth, nested.depth + 1);
+        for (const [key, value] of nested.value) {
+          budget.take();
+          if (key === "*") invalidate(); else { result.delete(key); result.set(key, value); }
+        }
+      } else if (property.name && ts.isComputedPropertyName(property.name)) invalidate();
+      else if (ts.isGetAccessorDeclaration(property) || ts.isSetAccessorDeclaration(property)) {
+        const name = property.name;
+        if (ts.isIdentifier(name) || ts.isStringLiteralLike(name)) result.set(name.text, unknownStaticValue());
       }
-    } else if (property.name && ts.isComputedPropertyName(property.name)) invalidate();
-    else if (ts.isGetAccessorDeclaration(property) || ts.isSetAccessorDeclaration(property)) {
-      const name = property.name;
-      if (ts.isIdentifier(name) || ts.isStringLiteralLike(name)) result.set(name.text, unknownStaticValue());
+      else if (ts.isPropertyAssignment(property) || ts.isShorthandPropertyAssignment(property) || ts.isMethodDeclaration(property)) {
+        const name = property.name;
+        const key = ts.isIdentifier(name) || ts.isStringLiteralLike(name) || ts.isNumericLiteral(name) ? name.text : undefined;
+        if (key !== undefined) result.set(key, ts.isPropertyAssignment(property) ? property.initializer : ts.isShorthandPropertyAssignment(property) ? property.name : property);
+      }
     }
-    else if (ts.isPropertyAssignment(property) || ts.isShorthandPropertyAssignment(property) || ts.isMethodDeclaration(property)) {
-      const name = property.name;
-      const key = ts.isIdentifier(name) || ts.isStringLiteralLike(name) || ts.isNumericLiteral(name) ? name.text : undefined;
-      if (key !== undefined) result.set(key, ts.isPropertyAssignment(property) ? property.initializer : ts.isShorthandPropertyAssignment(property) ? property.name : property);
-    }
-  }
-  // Unknown spreads can introduce any option that was not explicitly restored.
-  return result;
+    path.delete(literal);
+    const summary = { value: result, depth };
+    summaries?.set(literal, summary);
+    return summary;
+  };
+  const { value } = collect(object);
+  if (!cache) return value;
+  // The public result is mutable. Keep a caller's edits out of shared summaries.
+  budget.take(value.size);
+  return new Map(value);
 }
 export function isUnknownStaticValue(node: ts.Node): boolean { return ts.isIdentifier(node) && node.pos < 0 && node.text === "unresolvedStaticOption"; }
 function unknownStaticValue(): ts.Identifier { return ts.factory.createIdentifier("unresolvedStaticOption"); }
